@@ -2,7 +2,7 @@
 
 小米 Pad 6S Pro 12.4（代号 `sheng`）刷入 UniXNU / iPadOS 27 的完整实验记录：
 从立项调研、两条构建线的成败，到刷机之夜的引导门槛定位与启动配方。
-记录时间：2026-11-15 至 2026-11-19（持续更新）。
+记录时间：2026-11-15 至 2026-11-24（持续更新）。
 
 > 种子（installation seed / chip id）属于设备私密材料，不在本仓库记录任何数值或哈希。
 
@@ -18,6 +18,7 @@
   - `boot.img`（185,712,640 B，header v0，内含 UEFI/DarwinBoot 桩 + payload）
   - first-install userdata 镜像（14,732,319,540 B，刷入后约 232 GiB 逻辑卷）
   - installation seed（私密保存，不入库）
+- 2026-11-20 起现行主线：**DnuyaSha 线自建 CI**（`aipxu7xs/UniXNU-sheng-dnuya` 的 fullsync 流水线：冻结官方原版 + 111 步现场改写 + 结果哈希钉），产物世代记为 dnuya1–dnuya4；官方线自 #27 后降为诊断线（见第 2 节 11-20 条目）。
 
 ## 2. 历程
 
@@ -117,6 +118,42 @@
 - **重打包 v1**：在副本上剥去两张表的信封（内容左移、槽尾清零、偏移不变），清单 size/digest 改为裸表值；动手前先验裸表 SHA-256 与信封头 +88 处签名 `table_hash` 逐字节一致（两张表均 MATCH——正是内核要验的摘要）。新文件 SHA-256 `15abb4a84cd77c917989eb78cbb054e3874b10d3d7bcec211c437557c933ab26`（原件未动）。刷入 19/19 OKAY（403 s）后 boot，报错变为 **`root manifest rejected`**——尺寸关已过，前进一步。
 - **清单自校验**：构建源码写明清单块 `[4064:4096]` 是其前 4064 字节的 SHA-256；v1 改了条目却没重算自校验，故被拒。**v2 = v1 + 重算清单自校验**（先在原件上验证该自校验存在再动手），制作中。
 
+### 2026-11-20 — 官方线 #27 再败、ABL 拒载取证、DnuyaSha 线自建 #1 成功
+- 00:03 官方线 package #27（run 44545776917）失败：死点仍是 archive-20，链接缺 `IOUnifiedAddressTranslator::*` 整类符号，与 #25 同根因。官方线两道坎叠加——构建坎未过、ABL 坎（DTB 无 `/__symbols__`）还在后面——就此降为诊断线，主攻转 DnuyaSha 线。
+- 00:21 ABL 拒载离线取证（abl-forensics）：能启的 DnuyaSha 镜像 DTB = 原厂底树 506,785 B、`/__symbols__` 1,533 条；被拒的 s1eke 镜像 DTB = 主线 sm8550 树 140,142 B、无符号表；msm-id 相同（0x218）排除。主因（置信约 85%）：DTB 无 `/__symbols__` → ABL 套不上 dtbo overlay → Load Error，与 LKML 上高通工程师的公开讨论吻合。单变量 A/B 实验镜像（摘符号 / 换厂商 DTB）已备好待刷机时定案，后由 dnuya 线构建自证（见下）。
+- 02:00 DnuyaSha 线自建 #1 成功（run 44562557138，`init_data=true` 新种子谱系，约 1 h 52 m）：产物下载逐项核验通过；`boot.img` 186,089,472 B（sha256 `751bdc32…`），内嵌 DTB 506,785 B 且含 `/__symbols__`，与原包同尺寸——ABL 验收标准自证。新增步骤 010b（GPU 自检守卫）云端首跑通过。
+- 06:53 首装 userdata 按现行流程建成并 23/23 核验（14,732,311,348 B，sha256 `e8cbc45f…`）：`:544` 裸表嵌入、两张 .vroot 尺寸恰等于 block_count×32、裸表哈希与签名 `table_hash` 一致；与 11-19 的 v2 重打包逻辑等价。userdata 本身不含种子（数据区按设计全零），种子经 payload 绑定。
+- 同名文件事故：下载夹的 `images-27.zip` 是原作者旧包（sha256 `d6d66dcb…`），与自建包（`11798d2a…`）同名不同内容，已改名 `images-27-DnuyaSha原版-勿用.zip`；旧包 boot 无 010b 守卫，在本机约 12 秒必崩于 ucRound，严禁误用。整套文件备齐 `C:\unixnu-flash\dnuya1\`。
+
+### 2026-11-21 — dnuya1 首启进系统后冻结、Turnip 判空定根、补丁版 #3 成功
+- 17:52 平板现状确认：CN 原厂 OS3.0.306.0、a 槽——11-19 下令的 HyperOS 全量恢复已生效，起点干净。
+- 18:05 dnuya1 首启：刷 userdata（19/19 OKAY，386.8 s）→ `fastboot boot` → Install and boot → Erase Data, show Hello, boot → 进系统。原版 DnuyaSha 二进制在本机四次死于 ~12 秒 ucRound data abort，带 010b 守卫的自建版顺利越过——守卫硬件实证有效。
+- 但进系统后冻结：四启对照（其一杀爱思助手全家进程、其一拔线脱机）均黑屏菊花停转，与 USB 流量、电脑侧软件无关。定根见结论 8：backboardd 反复在用户态 Turnip 内空指针崩溃，三轮后 launchd 关机、卸载途中 vnode panic，机器假死。userdata 与存储完好（`[data] st=2` 续读、写入约 80 MB、er=0）。
+- 判空补丁落 mesa160 复合层（reviewed-mesa160.patch 的 tu_shader.cc 段）。#2 构建（run 44906450172）死于连锁钉值过期：只改 install-spec.json、漏刷五个 install.py 的硬编码 PIN、变体 spec 的 prior 链、两道 gate 的 EXPECTED 与 v2-split-mapping——全链自底向上重算后重推 `8cfc2fd`。#3（run 44908051026）23:11 成功，132/132 步。
+- 21:26 平板先全量刷回原厂待验（`flash_all`，110 处 OKAY、退出码 0）；23:31 产物传到家机，新 boot（sha256 `dc1b84e2…`）备至 `C:\unixnu-flash\dnuya2\`。下载范围定死：要下的只有 boot 包，userdata 是通用包、家机现成，验证时重刷约 7 分钟。
+
+### 2026-11-22 — dnuya2 进桌面（主目标达成）、冷柒线双向否证、测量版构建
+- dnuya2 验证：刷通用 userdata → `fastboot boot` 补丁版 → Install and boot / show Hello → 语言、地区手选顺利通过（dnuya1 冻死点）→ 设置走完 → **进桌面，SpringBoard 与小组件渲染正常**。iPadOS 27 在 sheng 上首次完成首启全流程，本项目主目标达成。
+- 教训入账：无人值守时 UEFI 菜单会超时走默认项、卡在交接屏或回 fastboot——boot 必须与操作者站在设备前同步进行。
+- 冷柒官方线 kit 双向否证：其 boot 被本机 ABL 拒收；其 userdata 配咱 boot 的混搭，BootLog 对照证实日志区逐字节未变——死在日志初始化之前的存储阶段。两条线的系统盘不通用，混搭关闭。
+- 桌面实测两缺陷立项：①闪屏 / 卡顿 / 点偏（设置等重页最重）；②Wi-Fi 异常（次日定案，见结论 10）。
+- 测量版 dnuya3 构建：CI 步骤给顶层 payload 启动参数追加 `diag=1` / `gpu-trace=1` / `diag-export=600` / `gpu-perf=1`（board.toml 钉值 `ebfa423a…`），run 45030772672 于 23:58 成功——为一趟上机同时抓闪屏延迟数据与验证 skip Hello 而造。
+- 旁线：非官方 PixelOS 移植包同日刷入 b 槽并进系统试用，其三键导航只渲染返回键，判定为该包缺陷；此后分工：旁线由机主自理，本线专注 iPadOS。
+
+### 2026-11-23 — 测量版上机：Wi-Fi 三态定案、LAT1 推翻旧结论、B1 与 dnuya4
+- 白天：dnuya3 产物由机主在家机下载并验包（boot sha256 `17747186…` 与包内 manifest 一致）。
+- 晚间测量会话：刷 userdata → boot dnuya3 → 菜单选 **Erase Data, skip Hello, boot** 直进桌面（无向导）。
+- Wi-Fi 三态定案（结论 10）：skip Hello 桌面能搜能连、DHCP 拿到 192.168.1.114，但网关与 DNS 为空；手动补网关 192.168.1.1 + DNS 223.5.5.5 后站点完整加载——本机 iPadOS 首次真上网。
+- LAT1 数据解码（日志尾 + diag 区两次 TWRP 只读拉取）：**推翻此前帧延迟结论**——W 探针的「offer 中位 251 ms」是时间戳配对伪影；驱动自家计数器实测 validate→flip 平均 6.0 ms、最大 48.9 ms、零超 100 ms。真凶见结论 9。
+- 参数层三发实测（boot.img 内嵌明文 TOML 菜单配置，等长字节补丁、免重构）：`vsync=60` 无变化；GPU 锁频（去 `gpu-dcvs=1`、`gpu-perf=8`）无变化；关 `dpu-scanout=2` 走老呈现路反而几何级糊屏——直通路承重、老路死刑。分屏小窗亦无变化。参数层就此关闭。
+- B1（结论 9 的修复面）当日落地：dnuya4 = dnuya3 配置 + B1 组件补丁（`NativeLegacyDisplay.cpp` 打后 sha256 `81b84bc0…`）+ `dpu-early-done=1`，board.toml 钉值 `e26a3dac…`；推送（`bc31002` + workflow 文件经网页上传 `9c857d1`——App 令牌缺 workflows 权限，含 workflow 的推送必 403，此坑入账）并派发构建 #5。
+- 同日旁线成果：官方管线摸底成文；咱 111 步 CI 全量分类（可删 5 / 可迁设备仓 22 + 分片运输 66 / 硬核钩子 4 / 校验与种子保留），为迁回官方正规路子做准备；双系统计划成文（见第 7 节），排在 B1 验收之后；同行三路扫描（GitHub / 搜索引擎 / X）确认 iPadOS 线咱进度不落后于任何公开玩家，闪屏问题公开渠道零讨论。
+
+### 2026-11-24 — dnuya4 三跑：一败、一误杀、一成功
+- #5（run 45202764197）失败：package 步末尾 `download-sheng-firmware.py` 下固件时 DNS 解析偶发失败（`URLError Errno 8`，脚本无重试），与 B1 改动无关——同轮的内核首遍链接失败在 dnuya3 成功轮逐字同款，是管线常态（组件建完第二遍即过）。
+- #6（run 45290882544）被误判卡死而取消：终局日志证实取消时它仍在正常推进（package 步已过 build-boot-runtime、走到内核补丁阶段）。教训入账：该步日志可长时间静默且视图滞后，**静默 ≠ 卡死**，不得再据此建议取消。
+- #7（run 45305480011）同参数重跑成功：133/135 步成功、0 失败，package 步约 1 h 41 m 自跑通。产物 `images-27`（174,878,926 B，sha256 `b6d1043308b55a772aef9642b50500d219d0d926875f631c6ca16b5618d14abb`）保留期至 2026-11-25 11:22。待下载 → 验产物 cmdline 中 `dpu-early-done` 形态 → 上机 A/B：先以 diag 会话验开关真生效（S 环记录序），再按预注册指标判闪（设置长列表滚动 inter-validate p95 收窄 + validate→retire 中位降约一个 latch 量）；静态页出现任何新撕裂即判死、开关永久关闭、B1 线终结。
+
 ## 3. 刷写模型
 
 - 唯一需要刷入的分区是 `userdata`（`fastboot flash userdata`，约 400 秒），iPadOS 的系统与数据都在这一个镜像里。
@@ -158,6 +195,25 @@
 - 表本身是好的：剥去信封后的裸表 SHA-256 与信封头 +88 处签名钉死的 `table_hash` 逐字节一致——内容从未损坏，纯粹是封装格式代差。官方构建器用 `:544` 偏移参数跳过信封，Murderd1 的脚本漏了这一步。
 - 连带教训：清单块自身带自校验（`[4064:4096]` = 前 4064 字节的 SHA-256）；任何原地修改清单条目（size/digest）后必须重算，否则报错从"窗口准备失败"变为"清单被拒"——后者反而证明尺寸关已过。
 
+### 结论 8：dnuya1 进系统后冻结的真凶是 Turnip 判空缺失
+- 现象：带 010b 守卫的 dnuya1 越过 ~12 秒 ucRound 崩点、首次进系统，但四启均在桌面阶段黑屏菊花冻结；拔线脱机对照同冻，与电脑侧无关。
+- 机理（BootLog 解码 + 从 payload 抠出实际编进系统的 dylib 做二进制分析、对回 Mesa 钉版源码定名）：用户态 Turnip 的 `tu_shader_create` 调用 `ir3_shader_create_variant`，其失败路径（alloc / compile 失败）合法返回 NULL，调用方未判空即解引用（紧随其后的 `ir3_exceeds_safe_constlen` 读 variant +0x2a4，与崩溃记录偏移 0x823fc / FAR 0x2a4 全对）；backboardd 三任连崩后 launchd 提交关机，卸载途中再触发 `vnode_rele_ext` usecount panic，机器假死。
+- 修正记录：第一读的「沙盒拒绝 GPU 用户客户端」与「fence 40 交 9 成」均为误读——GPU 侧 39/40 作业正常完成并写回，烂尾是崩溃的继发。
+- 修复：判空补丁（variant 为 NULL 则销毁 shader 并返回 `VK_ERROR_UNKNOWN`，沿用该函数既有失败处理形态）落 mesa160 复合层；补丁版 dnuya2 首启全流程通过（2026-11-22）。
+
+### 结论 9：闪屏在合成器串行定步，不在驱动送显段；旧帧延迟数字系探针伪影
+- 真机 LAT1 实测：驱动 validate→flip 平均 6.0 ms、最大 48.9 ms、5,705 帧零超 100 ms；GPU 环无积压（space_wait ≡ 0、submit→retire 中位 0.8 ms）；kickOnce 闸门、fence、latch 轮询常量均洗清。
+- 此前报告的「offer 中位 251 ms / 本场 87 ms」是 W 探针的时间戳配对伪影（stage 打在 64 条环里最老的未打戳事件上，形成约 3–5 个 swap 间隔的恒定偏移），已撤回。
+- 机理：定步者是 backboardd 自带的 display timer（周期取自驱动发布的刷新最小间隔，120 Hz 发布无误），但生产环串行——上一帧 swap 不完成下一帧不开工，一圈 17–21 ms，实得约 55–65 fps 高方差、翻页不对齐面板；节拍不匀即闪，设置等重页帧最重、最闪。驱动的 vsync 消息通路存在但渲染服务器按设计不用（两场真机零注册）。
+- 参数层已全关（真机实测）：`vsync=60` 无变化、GPU 锁频无变化、分屏小窗无变化；关 `dpu-scanout=2` 走老呈现路几何级糊屏（直通路承重、老路死刑）。
+- 唯一本地修复面：B1——直通 flip 编程后提前完成，把 latch 确认（每帧 3.5–4.7 ms）移出生产环。已落 dnuya4，待上机 A/B 判生死（判据见第 2 节 11-24 条目）。
+
+### 结论 10：Wi-Fi 三态——问题收窄到 DHCP 不下发网关 / DNS
+- 向导（show Hello）会话：扫描、连接、上网全通。
+- show Hello 桌面：en0 零使用记录，全灭。
+- skip Hello 桌面：能搜能连、DHCP 拿到地址（192.168.1.114/24、掩码正确），但 Router 栏空、DNS 无服务器；手动补网关 192.168.1.1 + DNS 223.5.5.5 后立即全通（HTTPS 正常）——射频与协议栈无恙，问题只在自动配置这一环。
+- 未定：AP 未下发，还是移植版 DHCP 客户端（configd / IPConfiguration）拿到未应用——DHCP 是用户态进程、不进内核日志，日志判不了；待热点判别实验（见第 7 节）。
+
 ## 5. 实验矩阵（boot_b / vendor_boot_b / dtbo_b）
 
 | # | boot | vendor_boot 的 DTB | dtbo | 结果 |
@@ -183,19 +239,23 @@
   - 主线 DTB 中 SMMU 节点名为 `iommu@15000000`（下游叫 `apps-smmu`），按节点名比对会误判"缺失"。
 - Windows 侧读取脚本为原脚本的平台层移植（pyserial 按 VID 0x1D6B / PID 0x0104 找串口），协议与解码逐字节一致。
 
+- **现行取证通道（2026-11-21 起）**：项目自家 reader 串口路线困了两日后，改用现成 TWRP（map220v 版）——刷 CN dtbo + TWRP recovery 到 b 槽、切槽进 recovery，root adb 只读 `dd` 拉 userdata 盘尾（日志尾与 diag 区为两段偏移），回 VM 用 `read-sheng-log.py` 解码。此后历次定根（dnuya1 冻结、测量版 LAT1、diag 补拉）均走此通道；reader 线降级备用。
+
 ## 7. 当前状态与下一步
 
-- ✅ 引导配方已打通：**v4 打包 + vendor_boot（原厂容器 + 目标 DTB）+ `fastboot erase dtbo_b` + 备用槽启动**（这是 reader 线的配方；UniXNU 本体改走官方流程，见下）。
-- ✅ BootLog 之问已关闭：21:12 那次的日志被国行恢复的首次开机格式化覆盖，不可恢复；今后任何尝试若失败，先读 userdata 尾部、再谈恢复。
+- ✅ **主目标达成（2026-11-22）**：iPadOS 27 在本机完成首启全流程并进桌面（dnuya2）。现阶段目标转为可用性：闪屏（B1 待验）与 Wi-Fi 自动配置。
+- ✅ 引导配方已打通：**v4 打包 + vendor_boot（原厂容器 + 目标 DTB）+ `fastboot erase dtbo_b` + 备用槽启动**（reader 线配方）；UniXNU 本体走官方流程（刷 userdata → `fastboot boot`，见第 3 节）。
+- ✅ BootLog 之问已关闭：21:12 那次的日志被国行恢复的首次开机格式化覆盖，不可恢复；今后任何尝试若失败，先读 userdata 尾部、再谈恢复。现行取证通道为 TWRP 只读拉尾（见第 6 节）。
 - ✅ 向作者提问一事已关闭：决定不发出，草稿留档未寄（仓库 Issue 关闭，本人最终拍板自己解决）。原三个问题备查：
   1. 他那台 sheng 上 `fastboot boot` 是否可用？固件/ABL 版本？
   2. 他验证过的启动是否都基于已有安装（原始 Data 种子）？`init_data=true` 冷首装是否走过、是否有坑？
   3. UEFI/DarwinBoot 是否使用 ABL 递来的 DTB？
-- ⏳ reader v3.3（原厂容器 + 只换 reader ramdisk 的混合配方）设计已定稿，**降级为备用**：仅当官方线启动失败且需要一份新鲜 BootLog 时才构建（构建还差 Windows 侧提供国行原厂 `vendor_boot.img`）。
-- ⏳ **刷机线（DnuyaSha 整套）**：boot.img 已在本机执行并越过菜单/三色带；userdata 已定位到根卷校验的两道格式关（.vroot 对象尺寸、清单自校验），重打包 v2 制作中，完成后重刷 + boot 复验。a 槽 Android 全程不动。
-- ⏳ **官方构建线**：#25 失败于 archive-20；s1eke 的越关提交 diff 移植分析中，完成后派 #26。成功后整套产物同源下载校验，并按现行构建器流程产出合规的首装 userdata（禁用 Murderd1 脚本的原样用法）。
-- ⏳ KernelSU root 去留待定（建议保留：它是目前唯一可用的取证读取通道；恢复只需重刷原厂 `init_boot_a` + `boot_a`）。
 - ✅ Hackintosh 的 macOS 已于 2026-11-19 由本人删除（只删 APFS 容器；Windows 与 EFI 完好，当晚刷机即在该 Windows 上进行）。
+- ⏳ **dnuya4（B1 闪屏修复候选）**：构建已成功，产物待下载（保留期至 2026-11-25 11:22）→ 验产物启动参数形态 → 上机 A/B（判据与判死条件见第 2 节 11-24 条目）。
+- ⏳ **双系统（dnuya5 计划）**：咱 CI 加存储增量——iPadOS 住从 userdata 对半切出的独立 GPT 分区 `linux`、boot 常驻 boot_b 切槽选系统，澎湃 A 槽不碰。红线：动 GPT 前全 LUN 主+备 GPT 备份并核验（`flash_all` 不恢复 GPT、不当回滚）；首启先 `fastboot boot` 不落盘，验过才刷 boot_b；上线后澎湃停 OTA。
+- ⏳ **官方正规路子迁移**：前置三件——mesa 补丁落点实证（设备仓覆盖框架 mesa 输入表是否真生效，单点成败）、官方设备仓现行钉版复核、框架基线代差全量复核。完成前维持现行 111 步 CI。
+- ⏳ **Wi-Fi DHCP 判别**：下次 iPadOS 会话连手机热点，看自动配置是否下发网关 / DNS（见结论 10）。
+- ⏳ reader v3.3 设计稿保留为备用（TWRP 通道已够用，暂不构建）；应用安装（LiveContainer 等）搁置中，IPA 已备在家机。
 
 ## 8. 工件索引（aipxu7xs/UniXNU-sheng 的 Releases）
 
@@ -212,6 +272,12 @@
 - boot_v4_raw.img：sha256 `692c5692835ffc135697c2873910d0af4baa74538d5544a6752100433acf1381`
 - vendor_boot_v3.img：sha256 `7664803aacc9cdda9500fee3ba2e4ae0601dfac483dfb9a87078462faba62933`
 - reader_initramfs_v2.cpio.gz：sha256 `fb068ddb77d8cf46b3bd93682bea0581ff98db002c1a4d8c4b746b57396095c9`
+
+dnuya 线构建产物（在 `aipxu7xs/UniXNU-sheng-dnuya` 的 Actions，保留期 1 天、过期不补）：
+- 通用首装 userdata：14,732,311,348 B，sha256 `e8cbc45faf187a0589164ae681d8ea1ecbc9f59bc48e2dcbc273fd0a80170a3a`（不含种子，跨 dnuya 世代通用）
+- dnuya1 boot.img：186,089,472 B，sha256 `751bdc321ef050f220c2b264a5d3bd8749417ee70333d68f2f83ebaac566e8e3`
+- dnuya2 构建包 images-27：sha256 `04d105021ee2c7a97ad9aa7c878f2853dae769c9ed122b2647a27c39bfded7d1`
+- dnuya4 构建包 images-27：174,878,926 B，sha256 `b6d1043308b55a772aef9642b50500d219d0d926875f631c6ca16b5618d14abb`
 
 ## 9. 安全红线
 
